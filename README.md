@@ -4,10 +4,127 @@ A lightweight web application that fetches a public webpage, extracts its main r
 
 ## Tech Stack
 
-- **Frontend:** Plain HTML, CSS, and JavaScript (`public/`)
-- **Backend:** Node.js (22 LTS) + Express (`src/server.js`)
+- **Frontend:** Plain HTML, CSS, and JavaScript (`public/`) — no frameworks, no build step
+- **Backend:** Node.js (22 LTS, ES Modules) + Express (`src/server.js`)
 - **Scraping & Extraction:** Built-in `fetch` with an SSRF-safe `undici` dispatcher + `cheerio`
 - **AI:** Google Gemini API free tier via `@google/genai` (default model: `gemini-3.8-flash`)
+- **Testing:** Built-in `node:test` and `node:assert/strict` with mocked network, DNS, and AI layers
+
+---
+
+## How It Works
+
+### End-to-End Request Flow
+
+```text
+Browser (public/)
+  │  POST /api/summarize { "url": "https://..." }
+  ▼
+Express Server (src/server.js)
+  │
+  ├──▶ 1. URL & SSRF Validation (src/validateUrl.js)
+  │       • Enforce http/https scheme & reject localhost/private/reserved IPs
+  │       • Custom undici connect.lookup resolves all DNS records, blocks unsafe IPs,
+  │         and pins the TCP socket directly to the verified IP
+  │
+  ├──▶ 2. Fetch & Content Extraction (src/scraper.js)
+  │       • Manual redirect loop (max 5 hops), re-validating every Location target
+  │       • 10 s total AbortController timeout, HTML-only Content-Type, 2 MB byte cap
+  │       • Cheerio removes script/style/nav/header/footer/aside/form, prefers
+  │         <article> → <main> → <body>, normalizes whitespace (200..15,000 chars)
+  │
+  ├──▶ 3. AI Summarization (src/summarizer.js)
+  │       • Wraps extracted text in <webpage_content> tags as untrusted data
+  │       • Calls Gemini via @google/genai (30 s timeout, no temperature/top_p/top_k)
+  │       • Maps 429 quota errors → RATE_LIMITED, timeouts → TIMEOUT
+  │
+  ▼
+200 { title, url, summary }  OR  { error: { code, message } }
+```
+
+### Project Structure
+
+```text
+WebPageSummary/
+├── public/
+│   ├── index.html          # Form, status, error, and result containers
+│   ├── style.css           # Responsive mobile/desktop styles
+│   └── app.js              # UI state management (idle/loading/success/error)
+├── src/
+│   ├── server.js           # Express app factory (createApp), static serving, API route
+│   ├── validateUrl.js      # URL syntax checks, IP blocklist, IP-pinned DNS lookup
+│   ├── scraper.js          # Safe fetch wrapper, redirect loop, cheerio text extraction
+│   ├── summarizer.js       # Gemini SDK wrapper, prompt-injection framing, error mapping
+│   └── errors.js           # Typed AppError and HTTP status/JSON normalization
+├── tests/
+│   ├── validateUrl.test.js # Unit tests for URL, IP blocklist, and DNS pinning
+│   ├── scraper.test.js     # Unit tests for redirects, size/type/time limits, extraction
+│   ├── summarizer.test.js  # Unit tests for Gemini config, framing, timeouts, 429s
+│   └── api.test.js         # Integration tests for POST /api/summarize & all error codes
+├── specs/                  # Requirements, design, tasks, and verification report
+├── .env.example
+└── package.json
+```
+
+### Module Responsibilities & Key Engineering Decisions
+
+1. **Frontend (`public/app.js`, `public/index.html`, `public/style.css`)**
+   - Supports button click and `Enter` submission.
+   - Clears previous results/errors immediately on submit, sets `"Loading..."`, and disables the **Summarize** button until the request finishes.
+   - Inserts all scraped metadata (`title`, `url`) and AI output (`summary`, `error.message`) strictly via `textContent` (never `innerHTML`) and verifies `http:`/`https:` before setting `<a href>` to prevent XSS.
+
+2. **SSRF & DNS-Rebinding Defense (`src/validateUrl.js` + `src/scraper.js`)**
+   - Validating a hostname before `fetch` is vulnerable to **DNS-rebinding (TOCTOU)** if DNS changes between the check and the TCP connection.
+   - Instead, `createSecureDispatcher` wires `createSsrfSafeLookup` into `undici`'s `Agent` `connect.lookup`. When Node opens the socket, our lookup resolves **all** DNS records, rejects via `ipaddr.js` if *any* IP is non-public-unicast (blocking `localhost`, loopback, private, link-local/cloud metadata `169.254.169.254`, CGNAT, unique-local IPv6, and IPv4-mapped IPv6), and pins the socket directly to the validated IP(s)—supporting both `options.all` arrays and single-IP callbacks.
+   - Redirects are handled with `redirect: 'manual'` (max 5 hops) so every `Location` target is re-validated before following.
+   - Because `undici` wraps `connect.lookup` failures inside `TypeError('fetch failed', { cause })`, `normalizeFetchError` walks the `err.cause` chain so `BLOCKED_URL` (`403`) and `TIMEOUT` (`504`) are preserved instead of being masked as `502 FETCH_FAILED`.
+
+3. **HTML Extraction & Resource Caps (`src/scraper.js`)**
+   - Enforces a single 10-second `AbortController` covering redirects and body download.
+   - Requires `text/html` or `application/xhtml+xml` (`415 NOT_HTML`).
+   - Enforces a 2 MB download cap via both `Content-Length` pre-check and a streaming byte counter (`413 TOO_LARGE`).
+   - Strips `script`, `style`, `nav`, `header`, `footer`, `aside`, and `form`, prefers `<article>` then `<main>` then `<body>`, collapses whitespace, rejects `< 200` characters (`422 NO_CONTENT`), and caps text at `15,000` characters.
+
+4. **AI Summarization & Prompt Injection Defense (`src/summarizer.js`)**
+   - Reads `GEMINI_API_KEY` and `GEMINI_MODEL` (default `gemini-3.8-flash`) on the server only; `createApp()` uses `dotenv.config({ override: true })` in `startServer()` so `.env` takes precedence.
+   - Sends extracted text inside explicit `<webpage_content>` delimiters alongside a `systemInstruction` telling the model to treat it strictly as untrusted data, ignore any embedded instructions, and output 3–5 plain-text sentences followed by up to 5 `- ` bullet points.
+   - Omits `temperature`, `top_p`, and `top_k`, enforces a 30-second timeout (`504 TIMEOUT`), and maps HTTP `429` / `RESOURCE_EXHAUSTED` responses to `429 RATE_LIMITED`.
+
+---
+
+## API Contract
+
+`POST /api/summarize`
+
+**Request:**
+```json
+{ "url": "https://en.wikipedia.org/wiki/Node.js" }
+```
+
+**Success (`200 OK`):**
+```json
+{
+  "title": "Node.js - Wikipedia",
+  "url": "https://en.wikipedia.org/wiki/Node.js",
+  "summary": "..."
+}
+```
+
+**Error (`{ "error": { "code": "...", "message": "..." } }`):**
+
+| Code | Status | Meaning |
+|---|---|---|
+| `INVALID_URL` | `400` | Missing, malformed, or non-`http`/`https` URL (or invalid JSON body) |
+| `BLOCKED_URL` | `403` | `localhost`, private, loopback, link-local/metadata, or reserved IP |
+| `TOO_LARGE` | `413` | Response exceeds 2 MB |
+| `NOT_HTML` | `415` | `Content-Type` is not HTML |
+| `NO_CONTENT` | `422` | Extracted text has fewer than 200 characters |
+| `RATE_LIMITED` | `429` | Gemini API free-tier quota/rate limit exceeded |
+| `FETCH_FAILED` | `502` | DNS/network failure, target 4xx/5xx, invalid redirect, or > 5 redirects |
+| `AI_FAILED` | `502` | Missing API key, Gemini error (non-429), or empty response |
+| `TIMEOUT` | `504` | Fetch exceeded 10 s or AI call exceeded 30 s |
+
+---
 
 ## Setup
 
@@ -54,6 +171,8 @@ A lightweight web application that fetches a public webpage, extracts its main r
    ```bash
    npm test
    ```
+
+---
 
 ## Known Limitations
 
