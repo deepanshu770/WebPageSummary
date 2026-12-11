@@ -1,0 +1,19 @@
+{
+  "name": "ai-web-page-summarizer",
+  "version": "1.0.0",
+  "description": "AI Web Page Summarizer using Node.js, Express, Cheerio, and Google Gemini API",
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test tests/*.test.js"
+  },
+  "dependencies": {
+    "@google/genai": "^1.0.0",
+    "cheerio": "^1.0.0",
+    "dotenv": "^16.4.5",
+    "express": "^5.0.0",
+    "ipaddr.js": "^2.2.0",
+    "undici": "^7.0.0"
+  }
+}

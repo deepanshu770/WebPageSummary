@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Web Page Summarizer</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <main class="container">
+    <header class="page-header">
+      <h1>AI Web Page Summarizer</h1>
+      <p class="subtitle">Paste a public webpage URL to extract its main text and generate a concise summary.</p>
+    </header>
+
+    <form id="summarize-form" class="summarize-form" novalidate>
+      <label for="url-input" class="sr-only">Webpage URL</label>
+      <input
+        id="url-input"
+        name="url"
+        type="url"
+        inputmode="url"
+        placeholder="https://en.wikipedia.org/wiki/Node.js"
+        autocomplete="url"
+        required
+      />
+      <button id="summarize-btn" type="submit">Summarize</button>
+    </form>
+
+    <p id="status-message" class="status-message" role="status" aria-live="polite" hidden></p>
+
+    <section id="error-box" class="error-box" role="alert" hidden>
+      <p id="error-message" class="error-message"></p>
+    </section>
+
+    <section id="result-box" class="result-box" hidden>
+      <h2 id="result-title" class="result-title"></h2>
+      <p class="result-source">
+        Source:
+        <a id="result-link" href="#" target="_blank" rel="noopener noreferrer"></a>
+      </p>
+      <div id="result-summary" class="result-summary"></div>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>
